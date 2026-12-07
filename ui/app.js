@@ -602,6 +602,32 @@ $('mute').addEventListener('click', () => {
   if (v > 0) { unmutedVolume = v; setVolume(0); } else setVolume(unmutedVolume || 0.35);
 });
 
+// Scrolling over the slider or the mute button changes the volume: 5% per
+// wheel notch, touchpads scroll smoothly. Saved once scrolling stops, not on
+// every step.
+// The unrounded level while scrolling: the slider rounds to its 0.01 step,
+// which would swallow small touchpad movements.
+let wheelSave = 0, wheelLevel = null;
+function onVolumeWheel(e) {
+  e.preventDefault();
+  const dy = e.deltaY || -e.deltaX;
+  if (!dy) return;
+  // deltaMode 0: pixels (about 100 per notch), 1: lines (about 3 per notch).
+  const notches = e.deltaMode === 1 ? dy / 3 : e.deltaMode === 2 ? dy : dy / 100;
+  const v = Math.min(1, Math.max(0, (wheelLevel ?? Number(vol.value)) - notches * 0.05));
+  wheelLevel = v;
+  vol.value = v;
+  showVolume(v);
+  call('set_volume', { volume: v, persist: false });
+  clearTimeout(wheelSave);
+  wheelSave = setTimeout(() => {
+    wheelLevel = null;
+    call('set_volume', { volume: v, persist: true });
+  }, 400);
+}
+vol.addEventListener('wheel', onVolumeWheel, { passive: false });
+$('mute').addEventListener('wheel', onVolumeWheel, { passive: false });
+
 // ---- seek bar ---------------------------------------------------------------------
 // Drawn on a canvas: the played part is a gently moving wave while music
 // plays and flattens when paused; the rest is a straight line.

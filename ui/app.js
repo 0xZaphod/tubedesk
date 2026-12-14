@@ -127,7 +127,10 @@ for (const b of document.querySelectorAll('.nav[data-view]')) {
 $('search-form').addEventListener('submit', (e) => {
   e.preventDefault();
   const q = $('search-input').value.trim();
-  if (q) navigate({ name: 'search', query: q });
+  if (!q) return;
+  // A pasted playlist link opens the playlist; video links are looked up by search.
+  const list = /^(https?:\/\/)?((www|m|music)\.)?youtube\.com\/playlist\?(.*&)?list=([\w-]+)/.exec(q);
+  navigate(list ? { name: 'playlist', id: list[5] } : { name: 'search', query: q });
 });
 
 let renderToken = 0;
@@ -486,10 +489,12 @@ async function renderSearch(query) {
   const r = await call('search', { query });
   return [
     h('h1', { text: `Results for “${query}”` }),
-    h('h2', { text: 'Songs' }), trackList(r.tracks.slice(0, 20)),
+    r.tracks.length || !r.videos.length ? [h('h2', { text: 'Songs' }), trackList(r.tracks.slice(0, 20))] : [],
+    r.videos.length ? [h('h2', { text: 'Videos' }), trackList(r.videos.slice(0, 10))] : [],
     r.albums.length ? [h('h2', { text: 'Albums' }), h('div', { class: 'grid' }, r.albums.slice(0, 12).map(albumCard))] : [],
     r.artists.length ? [h('h2', { text: 'Artists' }), h('div', { class: 'grid' }, r.artists.slice(0, 6).map(artistCard))] : [],
     r.playlists.length ? [h('h2', { text: 'Playlists' }), h('div', { class: 'grid' }, r.playlists.slice(0, 12).map(playlistCard))] : [],
+    r.community_playlists.length ? [h('h2', { text: 'Community playlists' }), h('div', { class: 'grid' }, r.community_playlists.slice(0, 12).map(playlistCard))] : [],
   ].flat();
 }
 
@@ -546,6 +551,7 @@ async function renderArtist(id) {
     detailHead(a.header_image, a.name, a.subscriber_count ? `${a.subscriber_count.toLocaleString()} subscribers` : ''),
     a.tracks.length ? [h('h2', { text: 'Top songs' }), playButtons(a.tracks), trackList(a.tracks)] : [],
     a.albums.length ? [h('h2', { text: 'Albums & singles' }), h('div', { class: 'grid' }, a.albums.map(albumCard))] : [],
+    a.playlists.length ? [h('h2', { text: 'Playlists' }), h('div', { class: 'grid' }, a.playlists.map(playlistCard))] : [],
     a.similar_artists.length ? [h('h2', { text: 'Similar artists' }), h('div', { class: 'grid' }, a.similar_artists.map(artistCard))] : [],
   ].flat();
 }

@@ -190,25 +190,84 @@ pub fn update_tray_title(app: &AppHandle, track: Option<&TrackItem>) {
 #[derive(Serialize)]
 struct SearchResults {
     tracks: Vec<TrackItem>,
+    /// Plain uploads (DJ mixes, live sets): not in the songs search.
+    videos: Vec<TrackItem>,
     albums: Vec<rustypipe::model::AlbumItem>,
     artists: Vec<rustypipe::model::ArtistItem>,
     playlists: Vec<rustypipe::model::MusicPlaylistItem>,
+    /// Playlists made by users and channels (YouTube Music's own are few).
+    community_playlists: Vec<rustypipe::model::MusicPlaylistItem>,
+}
+
+/// The video id in a pasted YouTube / YouTube Music link.
+fn video_id_from_link(s: &str) -> Option<String> {
+    let s = s.trim();
+    let rest = s.split_once("://").map_or(s, |(_, r)| r);
+    let (host, path) = rest.split_once('/')?;
+    let host = host.trim_start_matches("www.").trim_start_matches("m.");
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let id = match host {
+        "youtu.be" => Some(path),
+        "youtube.com" | "music.youtube.com" => match path {
+            "watch" => query.split('&').find_map(|kv| kv.strip_prefix("v=")),
+            _ => ["shorts/", "live/", "embed/"].iter().find_map(|p| path.strip_prefix(p)),
+        },
+        _ => None,
+    }?;
+    let id = id.split(['/', '&', '#']).next()?;
+    let valid = id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    valid.then(|| id.to_string())
 }
 
 #[tauri::command]
 async fn search(app: State<'_, App>, query: String) -> Res<SearchResults> {
     let q = app.q();
-    let (tracks, albums, artists, playlists) = tokio::join!(
+    if let Some(id) = video_id_from_link(&query) {
+        let track = q.music_details(&id).await.map_err(err)?.track;
+        return Ok(SearchResults {
+            tracks: vec![track],
+            videos: vec![],
+            albums: vec![],
+            artists: vec![],
+            playlists: vec![],
+            community_playlists: vec![],
+        });
+    }
+    // A bare video id may also be an ordinary 11-letter word: look it up
+    // alongside the search and put it first only if it exists.
+    let bare = query.trim();
+    let bare_id = (bare.len() == 11
+        && bare.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    .then_some(bare);
+    let by_id = async {
+        match bare_id {
+            Some(id) => q.music_details(id).await.ok().map(|d| d.track),
+            None => None,
+        }
+    };
+    let (by_id, tracks, videos, albums, artists, playlists, community) = tokio::join!(
+        by_id,
         q.music_search_tracks(&query),
+        q.music_search_videos(&query),
         q.music_search_albums(&query),
         q.music_search_artists(&query),
         q.music_search_playlists(&query, false),
+        q.music_search_playlists(&query, true),
     );
+    let mut tracks = tracks.map_err(err)?.items.items;
+    if let Some(t) = by_id {
+        tracks.retain(|x| x.id != t.id);
+        tracks.insert(0, t);
+    }
+    let mut videos = videos.map(|r| r.items.items).unwrap_or_default();
+    videos.retain(|v| !tracks.iter().any(|t| t.id == v.id));
     Ok(SearchResults {
-        tracks: tracks.map_err(err)?.items.items,
+        tracks,
+        videos,
         albums: albums.map(|r| r.items.items).unwrap_or_default(),
         artists: artists.map(|r| r.items.items).unwrap_or_default(),
         playlists: playlists.map(|r| r.items.items).unwrap_or_default(),
+        community_playlists: community.map(|r| r.items.items).unwrap_or_default(),
     })
 }
 
@@ -824,4 +883,22 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::video_id_from_link as v;
+
+    #[test]
+    fn video_links() {
+        let id = Some("lkxtSTohdf0".to_string());
+        assert_eq!(v("https://www.youtube.com/watch?v=lkxtSTohdf0"), id);
+        assert_eq!(v("https://music.youtube.com/watch?v=lkxtSTohdf0&list=RDAMVM"), id);
+        assert_eq!(v("https://youtube.com/watch?feature=share&v=lkxtSTohdf0"), id);
+        assert_eq!(v("youtu.be/lkxtSTohdf0?si=abc"), id);
+        assert_eq!(v("https://m.youtube.com/shorts/lkxtSTohdf0"), id);
+        assert_eq!(v("https://www.youtube.com/playlist?list=PL123"), None);
+        assert_eq!(v("liquid lab radio"), None);
+        assert_eq!(v("https://example.com/watch?v=lkxtSTohdf0"), None);
+    }
 }
